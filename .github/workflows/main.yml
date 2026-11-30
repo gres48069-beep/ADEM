@@ -1,76 +1,25 @@
-name: win 2022 bore rdp and Downloads.bat
-
-on:
-  workflow_dispatch:
-
-jobs:
-  rdp-bore:
-    runs-on: windows-2022
-    timeout-minutes: 350
-
-    steps:
-      - name: Configure Core RDP Settings
-        run: |
-          Write-Host "Configuring RDP and firewall..."
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
-                             -Name "fDenyTSConnections" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                             -Name "UserAuthentication" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                             -Name "SecurityLayer" -Value 0 -Force
-
-          netsh advfirewall firewall delete rule name="RDP-Allow" 2>$null
-          netsh advfirewall firewall add rule name="RDP-Allow" `
-            dir=in action=allow protocol=TCP localport=3389
-
-          Restart-Service -Name TermService -Force
-          Write-Host "RDP configured."
-
-      - name: Create RDP User
-        run: |
-          Write-Host "Creating RDP user..."
-          $password = "MR.English2008"
-          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
-          if (-not (Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue)) {
-              New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
-          }
-          Add-LocalGroupMember -Group "Administrators" -Member "RDP" -ErrorAction SilentlyContinue
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP" -ErrorAction SilentlyContinue
-
-          if (-not (Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue)) {
-              Write-Error "User creation failed"
-              exit 1
-          }
-          Write-Host "RDP user ready."
-
-      - name: Start bore TCP Tunnel and Downloads.bat
+- name: Start TCP Tunnel and Downloads.bat
         run: |
           $boreZip = "$env:TEMP\bore.zip"
           $boreDir = "$env:ProgramFiles\bore"
-          $logFile = "$env:TEMP\bore.log"
-          $errFile = "$env:TEMP\bore.err"
+          $logFile = "$env:TEMP\tunnel.log"
+          $errFile = "$env:TEMP\tunnel.err"
 
           New-Item -ItemType Directory -Path $boreDir -Force | Out-Null
 
           Write-Host "Downloading bore..."
           $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ekzhang/bore/releases/latest"
           $asset = $release.assets | Where-Object { $_.name -like "*x86_64-pc-windows-msvc.zip" } | Select-Object -First 1
-          if (-not $asset) {
-              Write-Error "Could not find Windows release asset for bore."
-              exit 1
+
+          $boreExe = $null
+          if ($asset) {
+              curl.exe -L --fail --silent --show-error "$($asset.browser_download_url)" -o "$boreZip"
+              Expand-Archive -Path $boreZip -DestinationPath $boreDir -Force
+              Remove-Item $boreZip -Force
+              $boreExe = Get-ChildItem -Path $boreDir -Filter "bore.exe" -Recurse | Select-Object -First 1
           }
 
-          curl.exe -L --fail --silent --show-error "$($asset.browser_download_url)" -o "$boreZip"
-          Expand-Archive -Path $boreZip -DestinationPath $boreDir -Force
-          Remove-Item $boreZip -Force
-
-          $boreExe = Get-ChildItem -Path $boreDir -Filter "bore.exe" -Recurse | Select-Object -First 1
-          if (-not $boreExe) {
-              Write-Error "bore.exe not found after extraction."
-              exit 1
-          }
-
-          function Start-BoreProcess {
+          function Start-Bore {
               if (Test-Path $logFile) { Remove-Item $logFile -Force }
               if (Test-Path $errFile) { Remove-Item $errFile -Force }
               return Start-Process -FilePath $boreExe.FullName `
@@ -79,8 +28,19 @@ jobs:
                   -WindowStyle Hidden -PassThru
           }
 
-          $proc = Start-BoreProcess
-          Start-Sleep -Seconds 5
+          function Start-Pinggy {
+              if (Test-Path $logFile) { Remove-Item $logFile -Force }
+              if (Test-Path $errFile) { Remove-Item $errFile -Force }
+              return Start-Process -FilePath "ssh.exe" `
+                  -ArgumentList "-o", "StrictHostKeyChecking=no", "-o", "ServerAliveInterval=30", "-p", "443", "-R0:localhost:3389", "tcp@a.pinggy.io" `
+                  -RedirectStandardOutput $logFile -RedirectStandardError $errFile `
+                  -WindowStyle Hidden -PassThru
+          }
+
+          $mode = "bore"
+          $boreFails = 0
+          $proc = if ($boreExe) { Start-Bore } else { $mode = "pinggy"; Start-Pinggy }
+          Start-Sleep -Seconds 6
 
           Write-Host "=== RDP CREDENTIALS ==="
           Write-Host "Username: RDP"
@@ -95,18 +55,32 @@ jobs:
 
           while ($true) {
               if ($proc.HasExited) {
-                  Write-Warning "bore timed out or exited; restarting in 5 seconds..."
-                  if (Test-Path $errFile) { Get-Content $errFile -Tail 5 | ForEach-Object { Write-Host "  $_" } }
-                  Start-Sleep -Seconds 5
-                  $proc = Start-BoreProcess
+                  if ($mode -eq "bore") {
+                      $boreFails++
+                      Write-Warning "bore exited ($boreFails)."
+                      if ($boreFails -ge 2) {
+                          Write-Host "Switching automatically to pinggy TCP tunnel..."
+                          $mode = "pinggy"
+                          $proc = Start-Pinggy
+                      }
+                      else {
+                          Start-Sleep -Seconds 4
+                          $proc = Start-Bore
+                      }
+                  }
+                  else {
+                      Write-Warning "pinggy tunnel exited; restarting..."
+                      Start-Sleep -Seconds 4
+                      $proc = Start-Pinggy
+                  }
                   Start-Sleep -Seconds 5
               }
               else {
                   if (Test-Path $logFile) {
-                      $lines = Get-Content $logFile
+                      $lines = Get-Content $logFile -ErrorAction SilentlyContinue
                       if ($lines) {
-                          Write-Host "[$(Get-Date)] Tunnel info:"
-                          $lines | Select-Object -Last 5 | ForEach-Object { Write-Host "  $_" }
+                          Write-Host "[$(Get-Date)] Tunnel ($mode) info:"
+                          $lines | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" }
                       }
                   }
               }
