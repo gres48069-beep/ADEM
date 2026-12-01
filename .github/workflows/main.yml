@@ -1,11 +1,10 @@
-
-name: Windows Server 2022 RDP Only
+name: Windows Server 2022 RDP via Tailscale
 
 on:
   workflow_dispatch:
 
 jobs:
-  rdp-session:
+  rdp-tailscale:
     runs-on: windows-2022
     timeout-minutes: 350
 
@@ -45,82 +44,41 @@ jobs:
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP" -ErrorAction SilentlyContinue
           Write-Host "User RDP ready."
 
-      - name: Start RDP Tunnel (bore with pinggy fallback)
+      - name: Install and Connect Tailscale
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
         run: |
-          $boreZip = "$env:TEMP\bore.zip"
-          $boreDir = "$env:ProgramFiles\bore"
-          $outLog = "$env:TEMP\tunnel.out.log"
-          $errLog = "$env:TEMP\tunnel.err.log"
-
-          New-Item -ItemType Directory -Path $boreDir -Force | Out-Null
-
-          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ekzhang/bore/releases/latest"
-          $asset = $release.assets | Where-Object { $_.name -like "*x86_64-pc-windows-msvc.zip" } | Select-Object -First 1
-
-          $boreExe = $null
-          if ($asset) {
-              curl.exe -L --fail --silent --show-error "$($asset.browser_download_url)" -o "$boreZip"
-              Expand-Archive -Path $boreZip -DestinationPath $boreDir -Force
-              Remove-Item $boreZip -Force
-              $boreExe = Get-ChildItem -Path $boreDir -Filter "bore.exe" -Recurse | Select-Object -First 1
+          if ([string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
+              Write-Error "Missing TS_AUTHKEY secret in repository Settings -> Secrets and variables -> Actions."
+              exit 1
           }
 
-          function Start-BoreTunnel {
-              if (Test-Path $outLog) { Remove-Item $outLog -Force }
-              if (Test-Path $errLog) { Remove-Item $errLog -Force }
-              return Start-Process -FilePath $boreExe.FullName `
-                  -ArgumentList "local", "3389", "--to", "bore.pub" `
-                  -RedirectStandardOutput $outLog `
-                  -RedirectStandardError $errLog `
-                  -WindowStyle Hidden -PassThru
+          $msiPath = "$env:TEMP\tailscale-setup.msi"
+          curl.exe -L --fail --silent --show-error "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -o "$msiPath"
+          msiexec.exe /i "$msiPath" /qn /norestart
+          Remove-Item "$msiPath" -Force -ErrorAction SilentlyContinue
+
+          $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
+          $tries = 0
+          while (-not (Test-Path $tsExe) -and $tries -lt 15) {
+              Start-Sleep -Seconds 2
+              $tries++
           }
 
-          function Start-PinggyTunnel {
-              if (Test-Path $outLog) { Remove-Item $outLog -Force }
-              if (Test-Path $errLog) { Remove-Item $errLog -Force }
-              return Start-Process -FilePath "ssh.exe" `
-                  -ArgumentList "-4", "-T", "-o", "StrictHostKeyChecking=no", "-o", "ServerAliveInterval=30", "-p", "443", "-R0:localhost:3389", "tcp@a.pinggy.io" `
-                  -RedirectStandardOutput $outLog `
-                  -RedirectStandardError $errLog `
-                  -WindowStyle Hidden -PassThru
+          if (-not (Test-Path $tsExe)) {
+              Write-Error "Tailscale executable not found after installation."
+              exit 1
           }
 
-          $mode = "bore"
-          $fails = 0
-          $proc = if ($boreExe) { Start-BoreTunnel } else { $mode = "pinggy"; Start-PinggyTunnel }
-          Start-Sleep -Seconds 6
+          & $tsExe up --authkey="$env:TS_AUTHKEY" --hostname="win2022-rdp" --accept-dns=true
 
-          Write-Host "==================================="
-          Write-Host "RDP Username: RDP"
-          Write-Host "RDP Password: MR.English2008"
-          Write-Host "==================================="
+          $tsIp = (& $tsExe ip -4 2>$null | Select-Object -First 1).Trim()
+          Write-Host "=========================================="
+          Write-Host "Tailscale RDP IP: $tsIp"
+          Write-Host "RDP Username:     RDP"
+          Write-Host "RDP Password:     MR.English2008"
+          Write-Host "=========================================="
 
           while ($true) {
-              if ($proc.HasExited) {
-                  $fails++
-                  if ($mode -eq "bore" -and $fails -ge 2) {
-                      Write-Host "bore unavailable; switching to pinggy TCP tunnel..."
-                      $mode = "pinggy"
-                      $proc = Start-PinggyTunnel
-                  }
-                  elseif ($mode -eq "bore") {
-                      Start-Sleep -Seconds 4
-                      $proc = Start-BoreTunnel
-                  }
-                  else {
-                      Start-Sleep -Seconds 4
-                      $proc = Start-PinggyTunnel
-                  }
-                  Start-Sleep -Seconds 5
-              }
-              else {
-                  if (Test-Path $outLog) {
-                      $lines = Get-Content $outLog -ErrorAction SilentlyContinue
-                      if ($lines) {
-                          Write-Host "[$(Get-Date)] Active Tunnel ($mode):"
-                          $lines | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" }
-                      }
-                  }
-              }
-              Start-Sleep -Seconds 15
+              Start-Sleep -Seconds 30
           }
