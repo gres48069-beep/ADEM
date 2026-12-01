@@ -1,34 +1,41 @@
-name: win 2022 tunnel rdp and Downloads.bat
+
+name: Windows Server 2022 RDP Only
 
 on:
   workflow_dispatch:
 
 jobs:
-  rdp-tunnel:
+  rdp-session:
     runs-on: windows-2022
     timeout-minutes: 350
 
     steps:
-      - name: Configure Core RDP Settings
+      - name: Enable RDP, Clipboard, and Drive Sharing
         run: |
-          Write-Host "Configuring RDP and firewall..."
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
-                             -Name "fDenyTSConnections" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                             -Name "UserAuthentication" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                             -Name "SecurityLayer" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
+
+          New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' -Name "fDisableClip" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' -Name "fDisableCdm" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "fDisableClip" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "fDisableCdm" -Value 0 -Force
 
           netsh advfirewall firewall delete rule name="RDP-Allow" 2>$null
-          netsh advfirewall firewall add rule name="RDP-Allow" `
-            dir=in action=allow protocol=TCP localport=3389
+          netsh advfirewall firewall add rule name="RDP-Allow" dir=in action=allow protocol=TCP localport=3389
+
+          if (-not (Test-Path "C:\RDP_Share")) {
+              New-Item -ItemType Directory -Path "C:\RDP_Share" -Force | Out-Null
+          }
 
           Restart-Service -Name TermService -Force
-          Write-Host "RDP configured."
+          Stop-Process -Name "rdpclip" -Force -ErrorAction SilentlyContinue
+          Start-Process -FilePath "rdpclip.exe" -WindowStyle Hidden -ErrorAction SilentlyContinue
+          Write-Host "RDP, Clipboard, and Drive sharing enabled."
 
       - name: Create RDP User
         run: |
-          Write-Host "Creating RDP user..."
           $password = "MR.English2008"
           $securePass = ConvertTo-SecureString $password -AsPlainText -Force
           if (-not (Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue)) {
@@ -36,23 +43,17 @@ jobs:
           }
           Add-LocalGroupMember -Group "Administrators" -Member "RDP" -ErrorAction SilentlyContinue
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP" -ErrorAction SilentlyContinue
+          Write-Host "User RDP ready."
 
-          if (-not (Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue)) {
-              Write-Error "User creation failed"
-              exit 1
-          }
-          Write-Host "RDP user ready."
-
-      - name: Start TCP Tunnel and Downloads.bat
+      - name: Start RDP Tunnel (bore with pinggy fallback)
         run: |
           $boreZip = "$env:TEMP\bore.zip"
           $boreDir = "$env:ProgramFiles\bore"
-          $logFile = "$env:TEMP\tunnel.log"
-          $errFile = "$env:TEMP\tunnel.err"
+          $outLog = "$env:TEMP\tunnel.out.log"
+          $errLog = "$env:TEMP\tunnel.err.log"
 
           New-Item -ItemType Directory -Path $boreDir -Force | Out-Null
 
-          Write-Host "Downloading bore..."
           $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ekzhang/bore/releases/latest"
           $asset = $release.assets | Where-Object { $_.name -like "*x86_64-pc-windows-msvc.zip" } | Select-Object -First 1
 
@@ -64,99 +65,62 @@ jobs:
               $boreExe = Get-ChildItem -Path $boreDir -Filter "bore.exe" -Recurse | Select-Object -First 1
           }
 
-          function Start-Bore {
-              if (Test-Path $logFile) { Remove-Item $logFile -Force }
-              if (Test-Path $errFile) { Remove-Item $errFile -Force }
+          function Start-BoreTunnel {
+              if (Test-Path $outLog) { Remove-Item $outLog -Force }
+              if (Test-Path $errLog) { Remove-Item $errLog -Force }
               return Start-Process -FilePath $boreExe.FullName `
                   -ArgumentList "local", "3389", "--to", "bore.pub" `
-                  -RedirectStandardOutput $logFile -RedirectStandardError $errFile `
+                  -RedirectStandardOutput $outLog `
+                  -RedirectStandardError $errLog `
                   -WindowStyle Hidden -PassThru
           }
 
-          function Start-Pinggy {
-              if (Test-Path $logFile) { Remove-Item $logFile -Force }
-              if (Test-Path $errFile) { Remove-Item $errFile -Force }
+          function Start-PinggyTunnel {
+              if (Test-Path $outLog) { Remove-Item $outLog -Force }
+              if (Test-Path $errLog) { Remove-Item $errLog -Force }
               return Start-Process -FilePath "ssh.exe" `
-                  -ArgumentList "-4", "-T", "-BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "ServerAliveInterval=30", "-p", "443", "-R0:localhost:3389", "tcp@a.pinggy.io" `
-                  -RedirectStandardOutput $logFile -RedirectStandardError $errFile `
+                  -ArgumentList "-4", "-T", "-o", "StrictHostKeyChecking=no", "-o", "ServerAliveInterval=30", "-p", "443", "-R0:localhost:3389", "tcp@a.pinggy.io" `
+                  -RedirectStandardOutput $outLog `
+                  -RedirectStandardError $errLog `
                   -WindowStyle Hidden -PassThru
           }
 
           $mode = "bore"
-          $boreFails = 0
-          $proc = if ($boreExe) { Start-Bore } else { $mode = "pinggy"; Start-Pinggy }
+          $fails = 0
+          $proc = if ($boreExe) { Start-BoreTunnel } else { $mode = "pinggy"; Start-PinggyTunnel }
           Start-Sleep -Seconds 6
 
-          Write-Host "=== RDP CREDENTIALS ==="
-          Write-Host "Username: RDP"
-          Write-Host "Password: MR.English2008"
-          Write-Host "======================="
-
-          $downloadUrl = "https://gitlab.com/MR.English2008/pcme_rdp/-/raw/main/Downloads.bat"
-          $directBat = "$env:TEMP\Downloads.bat"
-          $batRan = $false
+          Write-Host "==================================="
+          Write-Host "RDP Username: RDP"
+          Write-Host "RDP Password: MR.English2008"
+          Write-Host "==================================="
 
           while ($true) {
               if ($proc.HasExited) {
-                  if ($mode -eq "bore") {
-                      $boreFails++
-                      Write-Warning "bore exited ($boreFails)."
-                      if (Test-Path $errFile) {
-                          $errLines = Get-Content $errFile -ErrorAction SilentlyContinue
-                          if ($errLines) { $errLines | Select-Object -Last 5 | ForEach-Object { Write-Host "  $_" } }
-                      }
-                      if ($boreFails -ge 2) {
-                          Write-Host "Switching automatically to pinggy TCP tunnel..."
-                          $mode = "pinggy"
-                          $proc = Start-Pinggy
-                      }
-                      else {
-                          Start-Sleep -Seconds 4
-                          $proc = Start-Bore
-                      }
+                  $fails++
+                  if ($mode -eq "bore" -and $fails -ge 2) {
+                      Write-Host "bore unavailable; switching to pinggy TCP tunnel..."
+                      $mode = "pinggy"
+                      $proc = Start-PinggyTunnel
+                  }
+                  elseif ($mode -eq "bore") {
+                      Start-Sleep -Seconds 4
+                      $proc = Start-BoreTunnel
                   }
                   else {
-                      Write-Warning "pinggy tunnel exited; restarting..."
-                      if (Test-Path $errFile) {
-                          $errLines = Get-Content $errFile -ErrorAction SilentlyContinue
-                          if ($errLines) { $errLines | Select-Object -Last 5 | ForEach-Object { Write-Host "  $_" } }
-                      }
                       Start-Sleep -Seconds 4
-                      $proc = Start-Pinggy
+                      $proc = Start-PinggyTunnel
                   }
                   Start-Sleep -Seconds 5
               }
               else {
-                  if (Test-Path $logFile) {
-                      $lines = Get-Content $logFile -ErrorAction SilentlyContinue
+                  if (Test-Path $outLog) {
+                      $lines = Get-Content $outLog -ErrorAction SilentlyContinue
                       if ($lines) {
-                          Write-Host "[$(Get-Date)] Tunnel ($mode) out:"
+                          Write-Host "[$(Get-Date)] Active Tunnel ($mode):"
                           $lines | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" }
                       }
                   }
-                  if (Test-Path $errFile) {
-                      $errLines = Get-Content $errFile -ErrorAction SilentlyContinue
-                      if ($errLines) {
-                          Write-Host "[$(Get-Date)] Tunnel ($mode) err:"
-                          $errLines | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" }
-                      }
-                  }
               }
-
-              if (-not $batRan) {
-                  try {
-                      curl.exe -L --fail --silent --show-error "$downloadUrl" -o "$directBat"
-                      if (Test-Path $directBat) {
-                          Write-Host "Running Downloads.bat directly..."
-                          cmd /c "$directBat"
-                          Write-Host "Downloads.bat finished."
-                          $batRan = $true
-                      }
-                  }
-                  catch {
-                      Write-Warning "Error with Downloads.bat: $($_.Exception.Message)"
-                  }
-              }
-
-              Start-Sleep -Seconds 20
+              Start-Sleep -Seconds 15
           }
