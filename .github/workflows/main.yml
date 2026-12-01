@@ -77,7 +77,7 @@ jobs:
               if (Test-Path $logFile) { Remove-Item $logFile -Force }
               if (Test-Path $errFile) { Remove-Item $errFile -Force }
               return Start-Process -FilePath "ssh.exe" `
-                  -ArgumentList "-o", "StrictHostKeyChecking=no", "-o", "ServerAliveInterval=30", "-p", "443", "-R0:localhost:3389", "tcp@a.pinggy.io" `
+                  -ArgumentList "-T", "-BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "ServerAliveInterval=30", "-p", "443", "-R0:localhost:3389", "tcp@a.pinggy.io" `
                   -RedirectStandardOutput $logFile -RedirectStandardError $errFile `
                   -WindowStyle Hidden -PassThru
           }
@@ -103,6 +103,10 @@ jobs:
                   if ($mode -eq "bore") {
                       $boreFails++
                       Write-Warning "bore exited ($boreFails)."
+                      if (Test-Path $errFile) {
+                          $errLines = Get-Content $errFile -ErrorAction SilentlyContinue
+                          if ($errLines) { $errLines | Select-Object -Last 5 | ForEach-Object { Write-Host "  $_" } }
+                      }
                       if ($boreFails -ge 2) {
                           Write-Host "Switching automatically to pinggy TCP tunnel..."
                           $mode = "pinggy"
@@ -115,6 +119,10 @@ jobs:
                   }
                   else {
                       Write-Warning "pinggy tunnel exited; restarting..."
+                      if (Test-Path $errFile) {
+                          $errLines = Get-Content $errFile -ErrorAction SilentlyContinue
+                          if ($errLines) { $errLines | Select-Object -Last 5 | ForEach-Object { Write-Host "  $_" } }
+                      }
                       Start-Sleep -Seconds 4
                       $proc = Start-Pinggy
                   }
@@ -124,8 +132,15 @@ jobs:
                   if (Test-Path $logFile) {
                       $lines = Get-Content $logFile -ErrorAction SilentlyContinue
                       if ($lines) {
-                          Write-Host "[$(Get-Date)] Tunnel ($mode) info:"
+                          Write-Host "[$(Get-Date)] Tunnel ($mode) out:"
                           $lines | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" }
+                      }
+                  }
+                  if (Test-Path $errFile) {
+                      $errLines = Get-Content $errFile -ErrorAction SilentlyContinue
+                      if ($errLines) {
+                          Write-Host "[$(Get-Date)] Tunnel ($mode) err:"
+                          $errLines | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" }
                       }
                   }
               }
