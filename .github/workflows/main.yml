@@ -12,7 +12,7 @@ jobs:
       - name: Install Desktop Environment and XRDP
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-goodies xfce4-session xrdp dbus-x11
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xfce4 xfce4-session xfce4-terminal xrdp dbus-x11
           sudo adduser xrdp ssl-cert || true
 
           cat << 'EOF' | sudo tee /etc/xrdp/startwm.sh > /dev/null
@@ -25,7 +25,7 @@ jobs:
             . /etc/default/locale
             export LANG LANGUAGE
           fi
-          exec dbus-run-session -- startxfce4
+          exec dbus-launch --exit-with-session startxfce4
           EOF
 
           sudo chmod +x /etc/xrdp/startwm.sh
@@ -47,7 +47,7 @@ jobs:
           #!/bin/sh
           export XDG_CONFIG_DIRS="/etc/xdg:/etc:/usr/share/xfce4/xdg:/usr/share/xdg"
           export XDG_DATA_DIRS="/usr/share/xfce4:/usr/local/share:/usr/share"
-          exec dbus-run-session -- startxfce4
+          exec dbus-launch --exit-with-session startxfce4
           EOF
           sudo chown adem:adem /home/adem/.xsession
           sudo chmod +x /home/adem/.xsession
