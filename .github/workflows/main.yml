@@ -13,7 +13,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-goodies xrdp dbus-x11
-          echo "startxfce4" > ~/.xsession
+          sudo adduser xrdp ssl-cert || true
+          echo "startxfce4" | sudo tee /etc/xrdp/startwm.sh > /dev/null
+          sudo chmod +x /etc/xrdp/startwm.sh
           sudo systemctl enable xrdp
           sudo systemctl restart xrdp
           echo "XFCE and XRDP are ready."
@@ -21,11 +23,11 @@ jobs:
       - name: Create RDP User
         run: |
           sudo useradd -m -s /bin/bash rdpuser || true
-          echo "rdpuser:MR.English2008" | sudo chpasswd
+          echo "rdpuser:adem" | sudo chpasswd
           sudo usermod -aG sudo rdpuser
           echo "startxfce4" | sudo tee /home/rdpuser/.xsession > /dev/null
           sudo chown rdpuser:rdpuser /home/rdpuser/.xsession
-          echo "User rdpuser ready."
+          echo "User rdpuser ready with password: adem"
 
       - name: Install and Connect Tailscale
         env:
@@ -43,7 +45,7 @@ jobs:
           echo "=========================================="
           echo "Tailscale Linux IP: $TS_IP"
           echo "RDP Username:       rdpuser"
-          echo "RDP Password:       MR.English2008"
+          echo "RDP Password:       adem"
           echo "=========================================="
 
           while true; do
