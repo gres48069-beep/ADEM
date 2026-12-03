@@ -1,18 +1,18 @@
-name: Linux Desktop RDP via Tailscale
+name: Ubuntu via Tailscale
 
 on:
   workflow_dispatch:
 
 jobs:
-  linux-rdp-tailscale:
+  ubuntu-tailscale:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
 
     steps:
-      - name: Install Desktop Environment and XRDP
+      - name: Install Base Packages and XRDP
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xfce4 xfce4-session xfce4-terminal xrdp dbus-x11
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server xrdp xfce4 xfce4-session xfce4-terminal dbus-x11
           sudo adduser xrdp ssl-cert || true
 
           cat << 'EOF' | sudo tee /etc/xrdp/startwm.sh > /dev/null
@@ -21,21 +21,14 @@ jobs:
           export XDG_DATA_DIRS="/usr/share/xfce4:/usr/local/share:/usr/share"
           unset DBUS_SESSION_BUS_ADDRESS
           unset XDG_RUNTIME_DIR
-          if [ -r /etc/default/locale ]; then
-            . /etc/default/locale
-            export LANG LANGUAGE
-          fi
           exec dbus-launch --exit-with-session startxfce4
           EOF
 
           sudo chmod +x /etc/xrdp/startwm.sh
-          sudo sed -i 's/^#?security_layer=.*/security_layer=rdp/' /etc/xrdp/xrdp.ini
-          sudo sed -i 's/^#?crypt_level=.*/crypt_level=low/' /etc/xrdp/xrdp.ini
-          sudo systemctl enable xrdp
-          sudo systemctl restart xrdp
-          echo "XFCE and XRDP are ready."
+          sudo systemctl enable ssh xrdp
+          sudo systemctl restart ssh xrdp
 
-      - name: Create RDP User
+      - name: Create User adem
         run: |
           if id "adem" &>/dev/null; then
             echo "adem:adem" | sudo chpasswd
@@ -43,17 +36,11 @@ jobs:
             sudo useradd -m -s /bin/bash -p "$(openssl passwd -1 adem)" adem
           fi
           sudo usermod -aG sudo adem
-          cat << 'EOF' | sudo tee /home/adem/.xsession > /dev/null
-          #!/bin/sh
-          export XDG_CONFIG_DIRS="/etc/xdg:/etc:/usr/share/xfce4/xdg:/usr/share/xdg"
-          export XDG_DATA_DIRS="/usr/share/xfce4:/usr/local/share:/usr/share"
-          exec dbus-launch --exit-with-session startxfce4
-          EOF
+          echo "exec dbus-launch --exit-with-session startxfce4" | sudo tee /home/adem/.xsession > /dev/null
           sudo chown adem:adem /home/adem/.xsession
           sudo chmod +x /home/adem/.xsession
-          echo "User adem ready."
 
-      - name: Install and Connect Tailscale
+      - name: Connect Tailscale
         env:
           TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
         run: |
@@ -63,13 +50,14 @@ jobs:
           fi
 
           curl -fsSL https://tailscale.com/install.sh | sh
-          sudo tailscale up --authkey="$TAILSCALE_AUTHKEY" --hostname="linux-mint-rdp" --accept-dns=true
+          sudo tailscale up --authkey="$TAILSCALE_AUTHKEY" --hostname="ubuntu-adem" --ssh --accept-dns=true
 
           TS_IP=$(tailscale ip -4 | head -n 1)
           echo "=========================================="
-          echo "Tailscale Linux IP: $TS_IP"
-          echo "RDP Username:       adem"
-          echo "RDP Password:       adem"
+          echo "Ubuntu Tailscale IP: $TS_IP"
+          echo "Username:            adem"
+          echo "Password:            adem"
+          echo "SSH Command:         ssh adem@$TS_IP"
           echo "=========================================="
 
           while true; do
