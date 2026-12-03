@@ -16,18 +16,23 @@ jobs:
           sudo adduser xrdp ssl-cert || true
           echo "startxfce4" | sudo tee /etc/xrdp/startwm.sh > /dev/null
           sudo chmod +x /etc/xrdp/startwm.sh
+          sudo sed -i 's/^#?security_layer=.*/security_layer=rdp/' /etc/xrdp/xrdp.ini
+          sudo sed -i 's/^#?crypt_level=.*/crypt_level=low/' /etc/xrdp/xrdp.ini
           sudo systemctl enable xrdp
           sudo systemctl restart xrdp
           echo "XFCE and XRDP are ready."
 
       - name: Create RDP User
         run: |
-          sudo useradd -m -s /bin/bash rdpuser || true
-          echo "rdpuser:adem" | sudo chpasswd
+          if id "rdpuser" &>/dev/null; then
+            echo "rdpuser:adem" | sudo chpasswd
+          else
+            sudo useradd -m -s /bin/bash -p "$(openssl passwd -1 adem)" rdpuser
+          fi
           sudo usermod -aG sudo rdpuser
           echo "startxfce4" | sudo tee /home/rdpuser/.xsession > /dev/null
           sudo chown rdpuser:rdpuser /home/rdpuser/.xsession
-          echo "User rdpuser ready with password: adem"
+          echo "User rdpuser ready."
 
       - name: Install and Connect Tailscale
         env:
