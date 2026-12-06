@@ -20,12 +20,11 @@ jobs:
 
       - name: Create User adem
         run: |
-          if id "adem" &>/dev/null; then
-            echo "adem:adem" | sudo chpasswd
-          else
-            sudo useradd -m -s /bin/bash -p "$(openssl passwd -1 adem)" adem
-          fi
+          sudo useradd -m -s /bin/bash adem || true
+          echo 'adem:adem' | sudo chpasswd </dev/null
           sudo usermod -aG sudo adem
+          echo 'adem ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/adem > /dev/null
+          sudo chmod 440 /etc/sudoers.d/adem
 
       - name: Connect Tailscale
         env:
