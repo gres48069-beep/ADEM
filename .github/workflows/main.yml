@@ -7,26 +7,16 @@ jobs:
   ubuntu-tailscale:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    env:
+      DEBIAN_FRONTEND: noninteractive
 
     steps:
-      - name: Install Base Packages and XRDP
+      - name: Install SSH Server and CLI Tools
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server xrdp xfce4 xfce4-session xfce4-terminal dbus-x11
-          sudo adduser xrdp ssl-cert || true
-
-          cat << 'EOF' | sudo tee /etc/xrdp/startwm.sh > /dev/null
-          #!/bin/sh
-          export XDG_CONFIG_DIRS="/etc/xdg:/etc:/usr/share/xfce4/xdg:/usr/share/xdg"
-          export XDG_DATA_DIRS="/usr/share/xfce4:/usr/local/share:/usr/share"
-          unset DBUS_SESSION_BUS_ADDRESS
-          unset XDG_RUNTIME_DIR
-          exec dbus-launch --exit-with-session startxfce4
-          EOF
-
-          sudo chmod +x /etc/xrdp/startwm.sh
-          sudo systemctl enable ssh xrdp
-          sudo systemctl restart ssh xrdp
+          sudo apt-get install -y --no-install-recommends openssh-server aria2 curl ca-certificates
+          sudo systemctl enable ssh
+          sudo systemctl restart ssh
 
       - name: Create User adem
         run: |
@@ -36,9 +26,6 @@ jobs:
             sudo useradd -m -s /bin/bash -p "$(openssl passwd -1 adem)" adem
           fi
           sudo usermod -aG sudo adem
-          echo "exec dbus-launch --exit-with-session startxfce4" | sudo tee /home/adem/.xsession > /dev/null
-          sudo chown adem:adem /home/adem/.xsession
-          sudo chmod +x /home/adem/.xsession
 
       - name: Connect Tailscale
         env:
